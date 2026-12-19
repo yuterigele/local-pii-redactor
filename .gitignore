@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Model checkpoints & weights
+checkpoints/
+merged_model/
+release_weights/*.gguf
+release_weights/onnx_int4/
+*.safetensors
+*.bin
+*.pt
+*.onnx
+gateway/pii-gateway
+gateway/pii-gateway.exe
+
+# Data & Secrets
+.env
+*.jsonl
+!eval/*.jsonl
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

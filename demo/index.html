@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>local-pii-redactor · 本地可逆脱敏演示台</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --panel-2: #0b1220;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-hover: #0ea5e9;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .container { max-width: 1180px; margin: 0 auto; padding: 20px; }
+    header {
+      display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
+      margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px solid var(--border);
+    }
+    h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: 0.2px; }
+    h1 span { color: var(--accent); }
+    .subtitle { font-size: 13px; color: var(--muted); margin-top: 2px; }
+    .endpoint-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .endpoint-bar input {
+      background: var(--panel); border: 1px solid var(--border); color: var(--text);
+      padding: 6px 10px; border-radius: 6px; font-size: 13px; width: 220px;
+    }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600;
+      padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel);
+    }
+    .pill.ok { border-color: rgba(34,197,94,.5); color: #86efac; }
+    .pill.err { border-color: rgba(239,68,68,.5); color: #fca5a5; }
+    .pill.warn { border-color: rgba(245,158,11,.5); color: #fde68a; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+    .pill.ok .dot { background: var(--ok); }
+    .pill.err .dot { background: var(--err); }
+    .presets { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+    button {
+      cursor: pointer; border: 1px solid var(--border); background: var(--panel); color: var(--text);
+      padding: 7px 12px; border-radius: 6px; font-size: 13px; font-weight: 500; transition: 0.15s;
+    }
+    button:hover { border-color: var(--accent); color: #fff; }
+    button.primary { background: var(--accent-hover); border-color: var(--accent-hover); color: #fff; font-weight: 600; }
+    button.primary:hover { background: var(--accent); color: #0f172a; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .policy-card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px 14px; margin-bottom: 16px;
+    }
+    .policy-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; }
+    .policy-row:last-child { margin-bottom: 0; }
+    .policy-label { font-size: 12px; color: var(--muted); min-width: 96px; }
+    .chip {
+      font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--muted);
+      cursor: pointer; user-select: none;
+    }
+    .chip.active { border-color: var(--accent); background: rgba(56,189,248,.16); color: #bae6fd; }
+    .allowlist-input {
+      flex: 1; min-width: 240px; background: var(--panel-2); border: 1px solid var(--border);
+      color: var(--text); padding: 6px 10px; border-radius: 6px; font-size: 12px;
+    }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
+    @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+      padding: 14px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .card-title { font-size: 14px; font-weight: 600; }
+    textarea {
+      width: 100%; min-height: 150px; resize: vertical; padding: 10px 12px;
+      border-radius: 8px; border: 1px solid var(--border); background: var(--panel-2);
+      color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px; line-height: 1.55;
+    }
+    .output-box {
+      min-height: 150px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--panel-2); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; overflow-x: auto;
+    }
+    .tag {
+      display: inline-block; padding: 0 5px; margin: 0 1px; border-radius: 4px;
+      font-weight: 700; font-size: 12px; border: 1px solid transparent;
+    }
+    .t-PERSON { background: rgba(56,189,248,.18); color: #7dd3fc; border-color: rgba(56,189,248,.45); }
+    .t-PHONE, .t-WECHAT { background: rgba(168,85,247,.18); color: #d8b4fe; border-color: rgba(168,85,247,.45); }
+    .t-EMAIL, .t-USERNAME { background: rgba(52,211,153,.18); color: #6ee7b7; border-color: rgba(52,211,153,.45); }
+    .t-API_KEY, .t-PASSWORD, .t-DB_URI { background: rgba(244,63,94,.20); color: #fda4af; border-color: rgba(244,63,94,.5); }
+    .t-ID_CARD, .t-BANK_CARD { background: rgba(251,146,60,.18); color: #fdba74; border-color: rgba(251,146,60,.45); }
+    .t-ADDRESS, .t-IP_ADDRESS { background: rgba(250,204,21,.16); color: #fde047; border-color: rgba(250,204,21,.4); }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    th { color: var(--muted); font-family: inherit; font-size: 12px; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .error-msg { color: #fca5a5; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1><span>local-pii-redactor</span> · 本地可逆脱敏演示台</h1>
+        <div class="subtitle">零云端依赖，仅在本地内存完成 0.5B Q4_K_M + 正则兜底脱敏与还原验证</div>
+      </div>
+      <div class="endpoint-bar">
+        <input id="apiBase" type="text" value="http://127.0.0.1:8080" title="Go Gateway Base URL" />
+        <button id="btnCheck" type="button">检测连接</button>
+        <span id="healthPill" class="pill"><span class="dot"></span>未检测</span>
+      </div>
+    </header>
+
+    <div class="presets">
+      <button type="button" data-preset="chat">示例 1：中英混排客服工单</button>
+      <button type="button" data-preset="secret">示例 2：报错日志与云密钥</button>
+      <button type="button" data-preset="json">示例 3：紧凑嵌套 JSON</button>
+      <button type="button" data-preset="neg">示例 4：困难负样本（零误杀）</button>
+    </div>
+
+    <div class="policy-card">
+      <div class="policy-row">
+        <span class="policy-label">enabled_types</span>
+        <div id="typeChips" style="display:flex;flex-wrap:wrap;gap:6px;flex:1;"></div>
+      </div>
+      <div class="policy-row">
+        <span class="policy-label">allowlist (逗号)</span>
+        <input id="allowlistInput" class="allowlist-input" type="text"
+          value="127.0.0.1, 0.0.0.0, ::1, localhost, Alan Turing, Albert Einstein, Linus Torvalds, 李白, 杜甫, Qwen2.5-0.5B-Instruct" />
+      </div>
+    </div>
+
+    <div class="grid">
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">1. 原始输入 (Raw Input)</span>
+          <span class="muted" id="inputLen">0 chars</span>
+        </div>
+        <textarea id="rawInput" placeholder="在此粘贴包含中英 PII、云厂商 AK/SK、数据库连接串或嵌套 JSON 的文本..."></textarea>
+        <div class="actions">
+          <button id="btnRedact" class="primary" type="button">执行本地脱敏 (/v1/redact)</button>
+          <button id="btnClear" type="button">清空</button>
+          <span id="errText" class="error-msg"></span>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">2. 脱敏输出 (Redacted Output)</span>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <span id="jsonBadge" class="pill" style="display:none;"></span>
+            <span id="latencyBadge" class="pill" style="display:none;"></span>
+          </div>
+        </div>
+        <div id="redactedView" class="output-box"><span class="muted">点击“执行本地脱敏”查看结果...</span></div>
+        <div class="actions">
+          <button id="btnRestore" type="button" disabled>一键还原 (/v1/restore)</button>
+          <button id="btnCopy" type="button" disabled>复制脱敏文本</button>
+          <span id="restoreBadge" class="pill" style="display:none;"></span>
+        </div>
+      </section>
+    </div>
+
+    <div class="grid">
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">3. 请求级临时映射字典 (仅存内存，零落盘)</span>
+          <span class="muted" id="entityCount">0 个实体</span>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead><tr><th>占位符</th><th>类型</th><th>原始敏感值</th></tr></thead>
+            <tbody id="mappingBody"><tr><td colspan="3" class="muted">暂无映射</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">4. 还原结果校验 (Restored Output)</span>
+        </div>
+        <div id="restoredView" class="output-box"><span class="muted">脱敏后点击“一键还原”校验逐字一致性...</span></div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    const ALL_TYPES = [
+      "PERSON", "PHONE", "EMAIL", "WECHAT", "ID_CARD", "BANK_CARD",
+      "ADDRESS", "IP_ADDRESS", "API_KEY", "PASSWORD", "DB_URI", "USERNAME"
+    ];
+
+    const PRESETS = {
+      chat: "Hi support team, 客户张伟刚才反馈账号无法登录，请回电 13800138000 或发邮件至 wei.zhang@acme-tech.cn 跟进处理。",
+      secret: "2026-12-12 ERROR AccessKeyId=" + "LTAI5t" + "8xKp9mN2qR4vW7yZ1a AccessKeySecret=" + "K9mP2xR5tV8wY1z" + "B4cF7hJ0kN3qS6u openai=sk-proj-9aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789AbCdEfGh db=postgres://admin_prod:P@ssw0rd!2026@10.0.12.8:5432/orders_db",
+      json: '{"order_id":"ORD-2026-8841","schema_version":"2.4.1","amount":299.00,"customer":{"full_name":"刘洋","id_card":"310115198811224512","shipping_address":"杭州市西湖区文三路478号华星时代广场B座9楼"}}',
+      neg: "服务升级至 v2.14.3，Python 3.12.10 + CUDA 12.4.1，本地监听 127.0.0.1:8080 和 0.0.0.0:3000，对比李白、杜甫与 Alan Turing、Linus Torvalds 的观点。"
+    };
+
+    const activeTypes = new Set(ALL_TYPES);
+    let lastRedacted = "";
+    let lastMapping = {};
+    let lastEntities = [];
+
+    const $ = (id) => document.getElementById(id);
+
+    if (location.protocol.startsWith("http")) {
+      $("apiBase").value = location.origin;
+    }
+
+    function renderChips() {
+      const box = $("typeChips");
+      box.innerHTML = "";
+      ALL_TYPES.forEach((t) => {
+        const el = document.createElement("span");
+        el.className = "chip" + (activeTypes.has(t) ? " active" : "");
+        el.textContent = t;
+        el.onclick = () => {
+          if (activeTypes.has(t)) activeTypes.delete(t);
+          else activeTypes.add(t);
+          renderChips();
+        };
+        box.appendChild(el);
+      });
+    }
+
+    function escapeHtml(s) {
+      return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    function renderHighlighted(text) {
+      const escaped = escapeHtml(text);
+      return escaped.replace(/&lt;([A-Z_]+)_(\d+)&gt;/g, (full, type) => {
+        return `<span class="tag t-${type}">${full}</span>`;
+      });
+    }
+
+    function baseUrl() {
+      return $("apiBase").value.trim().replace(/\/+$/, "");
+    }
+
+    async function checkHealth() {
+      const pill = $("healthPill");
+      pill.className = "pill";
+      pill.innerHTML = '<span class="dot"></span>检测中...';
+      try {
+        const r = await fetch(baseUrl() + "/healthz");
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        const data = await r.json();
+        pill.className = "pill ok";
+        pill.innerHTML = `<span class="dot"></span>已连接 (${escapeHtml(data.local_llm_model || "ok")})`;
+      } catch (e) {
+        pill.className = "pill err";
+        pill.innerHTML = '<span class="dot"></span>无法连接网关';
+      }
+    }
+
+    async function runRedact() {
+      const raw = $("rawInput").value;
+      $("errText").textContent = "";
+      $("restoreBadge").style.display = "none";
+      if (!raw) return;
+
+      const allowlist = $("allowlistInput").value.split(",").map((s) => s.trim()).filter(Boolean);
+      $("btnRedact").disabled = true;
+      const t0 = performance.now();
+      try {
+        const r = await fetch(baseUrl() + "/v1/redact", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            text: raw,
+            enabled_types: Array.from(activeTypes),
+            allowlist
+          })
+        });
+        if (!r.ok) throw new Error("HTTP " + r.status + " " + (await r.text()));
+        const data = await r.json();
+        const dt = (performance.now() - t0).toFixed(1);
+
+        lastRedacted = data.redacted_text || "";
+        lastMapping = data.mapping || {};
+        lastEntities = data.entities || [];
+
+        $("redactedView").innerHTML = lastRedacted ? renderHighlighted(lastRedacted) : '<span class="muted">(空)</span>';
+        $("latencyBadge").style.display = "inline-flex";
+        $("latencyBadge").className = "pill ok";
+        $("latencyBadge").textContent = `${dt} ms`;
+
+        const trimmed = raw.trim();
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+          let valid = false;
+          try { JSON.parse(lastRedacted); valid = true; } catch {}
+          $("jsonBadge").style.display = "inline-flex";
+          $("jsonBadge").className = "pill " + (valid ? "ok" : "err");
+          $("jsonBadge").textContent = valid ? "JSON 合法" : "JSON 异常";
+        } else {
+          $("jsonBadge").style.display = "none";
+        }
+
+        const tbody = $("mappingBody");
+        tbody.innerHTML = "";
+        if (lastEntities.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="3" class="muted">未检出敏感实体（原样保留）</td></tr>';
+        } else {
+          const seen = new Set();
+          lastEntities.forEach((e) => {
+            if (seen.has(e.placeholder)) return;
+            seen.add(e.placeholder);
+            const tr = document.createElement("tr");
+            tr.innerHTML = `<td><span class="tag t-${escapeHtml(e.type)}">${escapeHtml(e.placeholder)}</span></td><td>${escapeHtml(e.type)}</td><td>${escapeHtml(e.text)}</td>`;
+            tbody.appendChild(tr);
+          });
+        }
+        $("entityCount").textContent = `${lastEntities.length} 个实体`;
+        $("btnRestore").disabled = false;
+        $("btnCopy").disabled = false;
+        $("restoredView").innerHTML = '<span class="muted">点击“一键还原”校验逐字一致性...</span>';
+      } catch (e) {
+        $("errText").textContent = "请求失败: " + e.message;
+      } finally {
+        $("btnRedact").disabled = false;
+      }
+    }
+
+    async function runRestore() {
+      $("errText").textContent = "";
+      try {
+        const r = await fetch(baseUrl() + "/v1/restore", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: lastRedacted, mapping: lastMapping })
+        });
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        const data = await r.json();
+        const restored = data.restored_text || "";
+        $("restoredView").textContent = restored;
+        const ok = restored === $("rawInput").value;
+        $("restoreBadge").style.display = "inline-flex";
+        $("restoreBadge").className = "pill " + (ok ? "ok" : "warn");
+        $("restoreBadge").textContent = ok ? "逐字 100% 一致" : "存在差异";
+      } catch (e) {
+        $("errText").textContent = "还原失败: " + e.message;
+      }
+    }
+
+    document.querySelectorAll("[data-preset]").forEach((btn) => {
+      btn.onclick = () => {
+        $("rawInput").value = PRESETS[btn.dataset.preset];
+        $("inputLen").textContent = `${$("rawInput").value.length} chars`;
+      };
+    });
+
+    $("rawInput").oninput = () => {
+      $("inputLen").textContent = `${$("rawInput").value.length} chars`;
+    };
+    $("btnCheck").onclick = checkHealth;
+    $("btnRedact").onclick = runRedact;
+    $("btnRestore").onclick = runRestore;
+    $("btnClear").onclick = () => {
+      $("rawInput").value = "";
+      $("inputLen").textContent = "0 chars";
+      $("redactedView").innerHTML = '<span class="muted">点击“执行本地脱敏”查看结果...</span>';
+      $("restoredView").innerHTML = '<span class="muted">脱敏后点击“一键还原”校验逐字一致性...</span>';
+      $("mappingBody").innerHTML = '<tr><td colspan="3" class="muted">暂无映射</td></tr>';
+      $("entityCount").textContent = "0 个实体";
+      $("jsonBadge").style.display = "none";
+      $("latencyBadge").style.display = "none";
+      $("restoreBadge").style.display = "none";
+      $("btnRestore").disabled = true;
+      $("btnCopy").disabled = true;
+    };
+    $("btnCopy").onclick = async () => {
+      await navigator.clipboard.writeText(lastRedacted);
+      const old = $("btnCopy").textContent;
+      $("btnCopy").textContent = "已复制";
+      setTimeout(() => { $("btnCopy").textContent = old; }, 1200);
+    };
+
+    renderChips();
+    $("rawInput").value = PRESETS.chat;
+    $("inputLen").textContent = `${PRESETS.chat.length} chars`;
+    checkHealth();
+  </script>
+</body>
+</html>

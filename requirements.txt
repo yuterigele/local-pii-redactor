@@ -1,0 +1,8 @@
+gliner>=0.2.20
+faker>=25.0.0
+torch
+transformers
+sentencepiece
+protobuf
+datasets
+accelerate

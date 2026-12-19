@@ -1,0 +1,59 @@
+server:
+  listen: ":8080"
+  read_timeout_sec: 60
+  write_timeout_sec: 300
+
+local_llm:
+  # Local llama-server or Ollama OpenAI-compatible endpoint
+  # Override at runtime via env LOCAL_LLM_BASE_URL (e.g. in Docker Compose)
+  base_url: "http://127.0.0.1:8081/v1"
+  model: "local-pii-redactor-0.5b-q4_k_m"
+  timeout_sec: 30
+  max_tokens: 1024
+  cache_max_entries: 4096
+
+# Multi-upstream routing table (first matching model prefix wins; "*" is fallback)
+upstreams:
+  - name: deepseek
+    model_prefixes: ["deepseek-"]
+    base_url: "https://api.deepseek.com/v1"
+    api_key_env: "DEEPSEEK_API_KEY"
+  - name: openai
+    model_prefixes: ["gpt-", "o1-", "o3-", "o4-"]
+    base_url: "https://api.openai.com/v1"
+    api_key_env: "OPENAI_API_KEY"
+  - name: claude
+    model_prefixes: ["claude-"]
+    base_url: "https://api.anthropic.com/v1"
+    api_key_env: "ANTHROPIC_API_KEY"
+  - name: default
+    model_prefixes: ["*"]
+    base_url: "https://api.openai.com/v1"
+    api_key_env: "OPENAI_API_KEY"
+
+redaction:
+  regex_fallback_enabled: true
+  enabled_types:
+    - PERSON
+    - PHONE
+    - EMAIL
+    - WECHAT
+    - ID_CARD
+    - BANK_CARD
+    - ADDRESS
+    - IP_ADDRESS
+    - API_KEY
+    - PASSWORD
+    - DB_URI
+    - USERNAME
+  allowlist:
+    - "127.0.0.1"
+    - "0.0.0.0"
+    - "::1"
+    - "localhost"
+    - "Alan Turing"
+    - "Albert Einstein"
+    - "Linus Torvalds"
+    - "李白"
+    - "杜甫"
+    - "Qwen2.5-0.5B-Instruct"

@@ -1,0 +1,20 @@
+FROM ./local-pii-redactor-0.5b-q4_k_m.gguf
+
+PARAMETER temperature 0
+PARAMETER num_ctx 2048
+PARAMETER stop "<|im_start|>"
+PARAMETER stop "<|im_end|>"
+
+SYSTEM """You are a precise local PII redaction expert. Wrap every sensitive span in the input text using inline XML tags of the form <PII type="TYPE">...</PII>, for example <PII type="PHONE">13800138000</PII>.
+Allowed types: PERSON, PHONE, EMAIL, WECHAT, ID_CARD, BANK_CARD, ADDRESS, IP_ADDRESS, API_KEY, PASSWORD, DB_URI, USERNAME.
+Strict rules:
+1. Preserve every non-sensitive character, whitespace, newline, and JSON syntax character verbatim.
+2. Do NOT tag localhost/loopback IPs (127.0.0.1, 0.0.0.0), software versions (v2.14.3), UUIDs, commit hashes, historical/public figures, or non-sensitive metadata.
+3. Output ONLY the annotated text without any explanation."""
+
+TEMPLATE """{{- if .System }}<|im_start|>system
+{{ .System }}<|im_end|>
+{{ end }}{{- range .Messages }}<|im_start|>{{ .Role }}
+{{ .Content }}<|im_end|>
+{{ end }}<|im_start|>assistant
+"""

@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  go-gateway:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: gateway
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache-dependency-path: gateway/go.sum
+      - name: Run Go unit and integration tests
+        run: go test -v -race ./...
+      - name: Build Linux gateway binary
+        run: go build -ldflags="-s -w" -o pii-gateway .
+
+  python-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python check dependencies
+        run: pip install faker
+      - name: Validate 20-case benchmark dataset
+        run: python -c "import sys; sys.path.insert(0, 'eval'); from benchmark import BENCHMARK_CASES, validate_dataset; validate_dataset(BENCHMARK_CASES); print('20 benchmark cases validated')"
+      - name: Smoke-test synthetic dataset generator
+        run: python data_gen/build_dataset.py --train-size 200 --val-size 40 --train-out /tmp/ci_train.jsonl --val-out /tmp/ci_val.jsonl
+      - name: Validate Colab notebook JSON and Python AST
+        run: |
+          python - <<'EOF'
+          import ast, json
+          from pathlib import Path
+          nb = json.loads(Path("train/train_colab.ipynb").read_text(encoding="utf-8"))
+          assert nb["nbformat"] == 4
+          for idx, cell in enumerate([c for c in nb["cells"] if c["cell_type"] == "code"], 1):
+              lines = [ln for ln in "".join(cell["source"]).splitlines() if not ln.lstrip().startswith(("!", "%"))]
+              ast.parse("\n".join(lines))
+              print(f"Code cell {idx} AST OK")
+          EOF
