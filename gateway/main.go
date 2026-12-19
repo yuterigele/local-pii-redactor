@@ -626,6 +626,7 @@ func preprocessCompactJSON(rawText string) (string, func(DetectedSpan) (Detected
 // Gateway encapsulates local PII detection, caching, policy filtering, and upstream proxying.
 type Gateway struct {
 	cfg           Config
+	demoPath      string
 	localClient   *http.Client
 	upstreamHTTP  *http.Client
 	cache         *SpanCache
@@ -1191,6 +1192,17 @@ func withCORS(next http.Handler) http.Handler {
 
 func (g *Gateway) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" || g.demoPath == "" {
+			http.NotFound(w, r)
+			return
+		}
+		if info, err := os.Stat(g.demoPath); err != nil || info.IsDir() {
+			http.NotFound(w, r)
+			return
+		}
+		http.ServeFile(w, r, g.demoPath)
+	})
 	mux.HandleFunc("/v1/chat/completions", g.handleChatCompletions)
 	mux.HandleFunc("/v1/redact", g.handleRedact)
 	mux.HandleFunc("/v1/restore", g.handleRestore)
@@ -1237,6 +1249,7 @@ func loadConfig(path string) (Config, error) {
 
 func main() {
 	cfgPath := flag.String("config", "config.yaml", "Path to YAML configuration file")
+	demoPath := flag.String("demo", "../demo/index.html", "Path to demo HTML file served at /")
 	flag.Parse()
 
 	cfg, err := loadConfig(*cfgPath)
@@ -1244,6 +1257,7 @@ func main() {
 		log.Fatalf("failed to load config %q: %v", *cfgPath, err)
 	}
 	gw := NewGateway(cfg)
+	gw.demoPath = *demoPath
 
 	srv := &http.Server{
 		Addr:         cfg.Server.Listen,
