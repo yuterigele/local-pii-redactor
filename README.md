@@ -1,6 +1,7 @@
 # local-pii-redactor
 
 [![CI](https://github.com/yuterigele/local-pii-redactor/actions/workflows/ci.yml/badge.svg)](https://github.com/yuterigele/local-pii-redactor/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/yuterigele/local-pii-redactor?color=22c55e)](https://github.com/yuterigele/local-pii-redactor/releases/latest)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.22+-00ADD8.svg)](gateway/go.mod)
 [![Model](https://img.shields.io/badge/Base_Model-Qwen2.5--0.5B--Instruct-6f42c1.svg)](train/train_colab.ipynb)
@@ -89,13 +90,13 @@ docker compose up -d --build
 - `pii-gateway` 监听 `:8080`，通过 [gateway/config.yaml](gateway/config.yaml) 路由请求
 
 #### 方式 B：本地二进制直跑（零 Python 依赖）
+可从 [GitHub Releases (`v0.1.0`)](https://github.com/yuterigele/local-pii-redactor/releases/tag/v0.1.0) 直接下载预编译二进制（Windows / Linux / macOS `arm64` & `amd64`，附 `SHA256SUMS.txt`）：
 ```bash
 # 1. 启动本地推理后端（llama-server 或 Ollama）
 llama-server -m release_weights/local-pii-redactor-0.5b-q4_k_m.gguf --port 8081 --ctx-size 2048
 
-# 2. 启动 Go 透明网关（Windows 已预编译 gateway/pii-gateway.exe，或自行 go build）
-cd gateway
-./pii-gateway.exe -config config.yaml
+# 2. 启动 Go 透明网关（或自行在 gateway/ 目录 go build）
+./pii-gateway-windows-amd64.exe -config gateway/config.yaml -demo demo/index.html
 ```
 
 *(若使用 Ollama：`cd release_weights && ollama create local-pii-redactor -f Modelfile`)*
@@ -184,13 +185,14 @@ curl -s http://127.0.0.1:8080/v1/restore \
   - `POST /v1/redact` & `POST /v1/restore`: Standalone endpoints for log sanitization pipelines with configurable `enabled_types`, `allowlist`, and `regex_fallback_enabled`.
 
 ### Quick Start
+Prebuilt gateway binaries (Windows, Linux, macOS `arm64` & `amd64` + `SHA256SUMS.txt`) are available on [GitHub Releases (`v0.1.0`)](https://github.com/yuterigele/local-pii-redactor/releases/tag/v0.1.0).
 ```bash
 # Option 1: Docker Compose (llama-server + Go gateway)
 docker compose up -d --build
 
-# Option 2: Local binaries
+# Option 2: Prebuilt binary or build from source
 llama-server -m release_weights/local-pii-redactor-0.5b-q4_k_m.gguf --port 8081 --ctx-size 2048
-cd gateway && go build -ldflags="-s -w" -o pii-gateway . && ./pii-gateway -config config.yaml
+cd gateway && go build -ldflags="-s -w" -o pii-gateway . && ./pii-gateway -config config.yaml -demo ../demo/index.html
 ```
 Point **Cursor** (`Override OpenAI Base URL`), **Continue** (`apiBase`), or any **OpenAI SDK** (`OPENAI_BASE_URL`) to `http://127.0.0.1:8080/v1`, or open [demo/index.html](demo/index.html) in a browser to test redaction/restoration interactively.
 
