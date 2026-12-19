@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/yuterigele/local-pii-redactor/actions/workflows/ci.yml/badge.svg)](https://github.com/yuterigele/local-pii-redactor/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/yuterigele/local-pii-redactor?color=22c55e)](https://github.com/yuterigele/local-pii-redactor/releases/latest)
+[![Hugging Face](https://img.shields.io/badge/Hugging_Face-Weights-FFD21E?logo=huggingface&logoColor=000)](https://huggingface.co/terigele/local-pii-redactor-0.5b)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.22+-00ADD8.svg)](gateway/go.mod)
 [![Model](https://img.shields.io/badge/Base_Model-Qwen2.5--0.5B--Instruct-6f42c1.svg)](train/train_colab.ipynb)
@@ -51,6 +52,15 @@ flowchart LR
 | **BF16 原始微调权重** | `train/merged_model/model.safetensors` | `942.32 MiB` (`988,097,824` B) | PyTorch / Transformers |
 | **GGUF (`Q4_K_M`)** | `release_weights/local-pii-redactor-0.5b-q4_k_m.gguf` | `379.38 MiB` (`397,807,584` B) | `llama.cpp` / Ollama（[Modelfile](release_weights/Modelfile)） |
 | **ONNX (`INT4`)** | `release_weights/onnx_int4/` | `313.77 MiB` (`329,010,646` B) | `onnxruntime-genai` / 前端 / 端侧 CPU |
+
+从 Hugging Face Hub 下载量化权重（[terigele/local-pii-redactor-0.5b](https://huggingface.co/terigele/local-pii-redactor-0.5b)）：
+```bash
+# 下载 GGUF Q4_K_M 与 Ollama Modelfile
+hf download terigele/local-pii-redactor-0.5b local-pii-redactor-0.5b-q4_k_m.gguf Modelfile --local-dir ./release_weights
+
+# 下载 INT4 ONNX 权重（可选）
+hf download terigele/local-pii-redactor-0.5b --include "onnx_int4/*" --local-dir ./release_weights
+```
 
 项目目录：
 - `data_gen/`：[build_dataset.py](data_gen/build_dataset.py)（30,000 条训练 + 1,000 条验证合成与严格校验）
@@ -185,8 +195,12 @@ curl -s http://127.0.0.1:8080/v1/restore \
   - `POST /v1/redact` & `POST /v1/restore`: Standalone endpoints for log sanitization pipelines with configurable `enabled_types`, `allowlist`, and `regex_fallback_enabled`.
 
 ### Quick Start
-Prebuilt gateway binaries (Windows, Linux, macOS `arm64` & `amd64` + `SHA256SUMS.txt`) are available on [GitHub Releases (`v0.1.0`)](https://github.com/yuterigele/local-pii-redactor/releases/tag/v0.1.0).
+- Prebuilt gateway binaries (Windows, Linux, macOS `arm64` & `amd64` + `SHA256SUMS.txt`): [GitHub Releases (`v0.1.0`)](https://github.com/yuterigele/local-pii-redactor/releases/tag/v0.1.0)
+- Quantized weights (`GGUF Q4_K_M`, `Modelfile`, `INT4 ONNX`): [Hugging Face (`terigele/local-pii-redactor-0.5b`)](https://huggingface.co/terigele/local-pii-redactor-0.5b)
 ```bash
+# Download quantized weights from Hugging Face Hub
+hf download terigele/local-pii-redactor-0.5b local-pii-redactor-0.5b-q4_k_m.gguf Modelfile --local-dir ./release_weights
+
 # Option 1: Docker Compose (llama-server + Go gateway)
 docker compose up -d --build
 
