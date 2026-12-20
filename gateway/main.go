@@ -33,8 +33,14 @@ Strict rules:
 type Config struct {
 	Server    ServerConfig     `yaml:"server"`
 	LocalLLM  LocalLLMConfig   `yaml:"local_llm"`
-	Upstreams []UpstreamConfig `yaml:"upstreams"`
-	Redaction RedactionConfig  `yaml:"redaction"`
+	Upstreams         []UpstreamConfig `yaml:"upstreams"`
+	ProtocolUpstreams ProtocolConfig   `yaml:"protocols"`
+	Redaction         RedactionConfig  `yaml:"redaction"`
+}
+
+type ProtocolConfig struct {
+	AnthropicBaseURL string `yaml:"anthropic_base_url"`
+	GeminiBaseURL    string `yaml:"gemini_base_url"`
 }
 
 type ServerConfig struct {
@@ -1190,6 +1196,831 @@ func withCORS(next http.Handler) http.Handler {
 	})
 }
 
+func (g *Gateway) redactAnyStringLeaves(v any, session *RedactionSession) any {
+	switch x := v.(type) {
+	case string:
+		spans := g.DetectSpans("tool", x, nil, nil)
+		redacted, _ := session.ApplySpans(x, spans)
+		return redacted
+	case []any:
+		for i, elem := range x {
+			x[i] = g.redactAnyStringLeaves(elem, session)
+		}
+		return x
+	case map[string]any:
+		for k, val := range x {
+			x[k] = g.redactAnyStringLeaves(val, session)
+		}
+		return x
+	default:
+		return v
+	}
+}
+
+func restoreAnyStringLeaves(v any, session *RedactionSession) any {
+	switch x := v.(type) {
+	case string:
+		return session.RestoreText(x)
+	case []any:
+		for i, elem := range x {
+			x[i] = restoreAnyStringLeaves(elem, session)
+		}
+		return x
+	case map[string]any:
+		for k, val := range x {
+			x[k] = restoreAnyStringLeaves(val, session)
+		}
+		return x
+	default:
+		return v
+	}
+}
+
+func (g *Gateway) resolveAnthropicBaseURL() string {
+	if env := strings.TrimSpace(os.Getenv("ANTHROPIC_UPSTREAM_URL")); env != "" {
+		return strings.TrimRight(env, "/")
+	}
+	if u := strings.TrimSpace(g.cfg.ProtocolUpstreams.AnthropicBaseURL); u != "" {
+		return strings.TrimRight(u, "/")
+	}
+	if up, err := g.resolveUpstream("claude-"); err == nil && strings.TrimSpace(up.BaseURL) != "" {
+		return strings.TrimSuffix(strings.TrimRight(up.BaseURL, "/"), "/v1")
+	}
+	return "https://api.anthropic.com"
+}
+
+func (g *Gateway) resolveGeminiBaseURL() string {
+	if env := strings.TrimSpace(os.Getenv("GEMINI_UPSTREAM_URL")); env != "" {
+		return strings.TrimRight(env, "/")
+	}
+	if u := strings.TrimSpace(g.cfg.ProtocolUpstreams.GeminiBaseURL); u != "" {
+		return strings.TrimRight(u, "/")
+	}
+	return "https://generativelanguage.googleapis.com"
+}
+
+func (g *Gateway) redactResponsesInput(bodyMap map[string]any, session *RedactionSession) {
+	switch input := bodyMap["input"].(type) {
+	case string:
+		spans := g.DetectSpans("user", input, nil, nil)
+		redacted, _ := session.ApplySpans(input, spans)
+		bodyMap["input"] = redacted
+	case []any:
+		for _, itemRaw := range input {
+			item, ok := itemRaw.(map[string]any)
+			if !ok {
+				continue
+			}
+			itemType, _ := item["type"].(string)
+			role, _ := item["role"].(string)
+			if itemType == "function_call_output" {
+				switch outVal := item["output"].(type) {
+				case string:
+					spans := g.DetectSpans("tool", outVal, nil, nil)
+					redacted, _ := session.ApplySpans(outVal, spans)
+					item["output"] = redacted
+				case []any:
+					for _, partRaw := range outVal {
+						part, ok := partRaw.(map[string]any)
+						if !ok {
+							continue
+						}
+						if pt, _ := part["type"].(string); pt == "input_text" || pt == "text" {
+							if txt, ok := part["text"].(string); ok {
+								spans := g.DetectSpans("tool", txt, nil, nil)
+								redacted, _ := session.ApplySpans(txt, spans)
+								part["text"] = redacted
+							}
+						}
+					}
+				}
+				continue
+			}
+			if role != "user" {
+				continue
+			}
+			switch content := item["content"].(type) {
+			case string:
+				spans := g.DetectSpans("user", content, nil, nil)
+				redacted, _ := session.ApplySpans(content, spans)
+				item["content"] = redacted
+			case []any:
+				for _, partRaw := range content {
+					part, ok := partRaw.(map[string]any)
+					if !ok {
+						continue
+					}
+					if pt, _ := part["type"].(string); pt == "input_text" || pt == "text" {
+						if txt, ok := part["text"].(string); ok {
+							spans := g.DetectSpans("user", txt, nil, nil)
+							redacted, _ := session.ApplySpans(txt, spans)
+							part["text"] = redacted
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func restoreResponsesJSON(raw []byte, session *RedactionSession) ([]byte, error) {
+	var respObj map[string]any
+	if err := json.Unmarshal(raw, &respObj); err != nil {
+		return nil, err
+	}
+	if txt, ok := respObj["output_text"].(string); ok {
+		respObj["output_text"] = session.RestoreText(txt)
+	}
+	if outputs, ok := respObj["output"].([]any); ok {
+		for _, itemRaw := range outputs {
+			item, ok := itemRaw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if args, ok := item["arguments"].(string); ok {
+				item["arguments"] = session.RestoreText(args)
+			}
+			if contents, ok := item["content"].([]any); ok {
+				for _, cRaw := range contents {
+					c, ok := cRaw.(map[string]any)
+					if !ok {
+						continue
+					}
+					if txt, ok := c["text"].(string); ok {
+						c["text"] = session.RestoreText(txt)
+					}
+				}
+			}
+		}
+	}
+	return marshalJSONNoEscape(respObj)
+}
+
+func (g *Gateway) streamAndRestoreResponsesSSE(w http.ResponseWriter, body io.Reader, session *RedactionSession) {
+	flusher, canFlush := w.(http.Flusher)
+	reverse := session.MappingCopy()
+	restorers := make(map[string]*StreamRestorer)
+	getRestorer := func(key string) *StreamRestorer {
+		if sr, ok := restorers[key]; ok {
+			return sr
+		}
+		sr := NewStreamRestorer(reverse)
+		restorers[key] = sr
+		return sr
+	}
+
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data:") {
+			fmt.Fprintf(w, "%s\n", line)
+			if line == "" && canFlush {
+				flusher.Flush()
+			}
+			continue
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if payload == "[DONE]" {
+			fmt.Fprint(w, "data: [DONE]\n\n")
+			if canFlush {
+				flusher.Flush()
+			}
+			continue
+		}
+		var evt map[string]any
+		if err := json.Unmarshal([]byte(payload), &evt); err != nil {
+			fmt.Fprintf(w, "%s\n", line)
+			continue
+		}
+		evtType, _ := evt["type"].(string)
+		key := "default"
+		if id, ok := evt["item_id"].(string); ok && id != "" {
+			key = id
+		} else if idx, ok := evt["output_index"].(float64); ok {
+			key = fmt.Sprintf("idx_%d", int(idx))
+		}
+		switch evtType {
+		case "response.output_text.delta":
+			if delta, ok := evt["delta"].(string); ok {
+				evt["delta"] = getRestorer(key+":text").Write(delta)
+			}
+		case "response.output_text.done":
+			tail := getRestorer(key + ":text").Flush()
+			if txt, ok := evt["text"].(string); ok {
+				evt["text"] = session.RestoreText(txt)
+			} else if tail != "" {
+				evt["text"] = tail
+			}
+		case "response.function_call_arguments.delta":
+			if delta, ok := evt["delta"].(string); ok {
+				evt["delta"] = getRestorer(key+":args").Write(delta)
+			}
+		case "response.function_call_arguments.done":
+			_ = getRestorer(key + ":args").Flush()
+			if args, ok := evt["arguments"].(string); ok {
+				evt["arguments"] = session.RestoreText(args)
+			}
+		case "response.completed":
+			if respVal, ok := evt["response"]; ok {
+				if rb, err := json.Marshal(respVal); err == nil {
+					if rr, err := restoreResponsesJSON(rb, session); err == nil {
+						var restored any
+						if json.Unmarshal(rr, &restored) == nil {
+							evt["response"] = restored
+						}
+					}
+				}
+			}
+		}
+		if outBytes, err := marshalJSONNoEscape(evt); err == nil {
+			fmt.Fprintf(w, "data: %s\n", string(outBytes))
+		} else {
+			fmt.Fprintf(w, "%s\n", line)
+		}
+		if canFlush {
+			flusher.Flush()
+		}
+	}
+}
+
+func (g *Gateway) handleResponses(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
+	if err != nil {
+		http.Error(w, "failed to read request body", http.StatusBadRequest)
+		return
+	}
+	var bodyMap map[string]any
+	if err := json.Unmarshal(rawBody, &bodyMap); err != nil {
+		http.Error(w, "invalid JSON payload", http.StatusBadRequest)
+		return
+	}
+	model, _ := bodyMap["model"].(string)
+	upstream, err := g.resolveUpstream(model)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+
+	session := NewRedactionSession()
+	g.redactResponsesInput(bodyMap, session)
+	outPayload, err := json.Marshal(bodyMap)
+	if err != nil {
+		http.Error(w, "failed to serialize redacted request", http.StatusInternalServerError)
+		return
+	}
+
+	upURL := strings.TrimRight(upstream.BaseURL, "/") + "/responses"
+	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, upURL, bytes.NewReader(outPayload))
+	if err != nil {
+		http.Error(w, "failed to create upstream request", http.StatusInternalServerError)
+		return
+	}
+	upReq.Header.Set("Content-Type", "application/json")
+	if accept := r.Header.Get("Accept"); accept != "" {
+		upReq.Header.Set("Accept", accept)
+	}
+	apiKey := strings.TrimSpace(upstream.APIKey)
+	if apiKey == "" && upstream.APIKeyEnv != "" {
+		apiKey = strings.TrimSpace(os.Getenv(upstream.APIKeyEnv))
+	}
+	if apiKey != "" {
+		upReq.Header.Set("Authorization", "Bearer "+apiKey)
+	} else if auth := r.Header.Get("Authorization"); auth != "" {
+		upReq.Header.Set("Authorization", auth)
+	}
+
+	upResp, err := g.upstreamHTTP.Do(upReq)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("upstream error (%s): %v", upstream.Name, err), http.StatusBadGateway)
+		return
+	}
+	defer upResp.Body.Close()
+
+	if upResp.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(upResp.Body, 1<<20))
+		w.Header().Set("Content-Type", upResp.Header.Get("Content-Type"))
+		w.WriteHeader(upResp.StatusCode)
+		_, _ = w.Write(errBody)
+		return
+	}
+
+	isStream, _ := bodyMap["stream"].(bool)
+	if isStream || strings.Contains(upResp.Header.Get("Content-Type"), "text/event-stream") {
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		w.WriteHeader(http.StatusOK)
+		g.streamAndRestoreResponsesSSE(w, upResp.Body, session)
+		return
+	}
+
+	respBytes, err := io.ReadAll(io.LimitReader(upResp.Body, 16<<20))
+	if err != nil {
+		http.Error(w, "failed to read upstream response", http.StatusBadGateway)
+		return
+	}
+	restoredBytes, err := restoreResponsesJSON(respBytes, session)
+	if err != nil {
+		restoredBytes = respBytes
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(restoredBytes)
+}
+
+func (g *Gateway) redactAnthropicMessages(bodyMap map[string]any, session *RedactionSession) {
+	rawMsgs, ok := bodyMap["messages"].([]any)
+	if !ok {
+		return
+	}
+	for _, item := range rawMsgs {
+		msg, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if role, _ := msg["role"].(string); role != "user" {
+			continue
+		}
+		switch content := msg["content"].(type) {
+		case string:
+			spans := g.DetectSpans("user", content, nil, nil)
+			redacted, _ := session.ApplySpans(content, spans)
+			msg["content"] = redacted
+		case []any:
+			for _, blockRaw := range content {
+				block, ok := blockRaw.(map[string]any)
+				if !ok {
+					continue
+				}
+				btype, _ := block["type"].(string)
+				switch btype {
+				case "text":
+					if txt, ok := block["text"].(string); ok {
+						spans := g.DetectSpans("user", txt, nil, nil)
+						redacted, _ := session.ApplySpans(txt, spans)
+						block["text"] = redacted
+					}
+				case "tool_result":
+					switch trc := block["content"].(type) {
+					case string:
+						spans := g.DetectSpans("tool", trc, nil, nil)
+						redacted, _ := session.ApplySpans(trc, spans)
+						block["content"] = redacted
+					case []any:
+						for _, partRaw := range trc {
+							part, ok := partRaw.(map[string]any)
+							if !ok {
+								continue
+							}
+							if pt, _ := part["type"].(string); pt == "text" {
+								if txt, ok := part["text"].(string); ok {
+									spans := g.DetectSpans("tool", txt, nil, nil)
+									redacted, _ := session.ApplySpans(txt, spans)
+									part["text"] = redacted
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func restoreAnthropicJSON(raw []byte, session *RedactionSession) ([]byte, error) {
+	var respObj map[string]any
+	if err := json.Unmarshal(raw, &respObj); err != nil {
+		return nil, err
+	}
+	if blocks, ok := respObj["content"].([]any); ok {
+		for _, bRaw := range blocks {
+			b, ok := bRaw.(map[string]any)
+			if !ok {
+				continue
+			}
+			switch b["type"] {
+			case "text":
+				if txt, ok := b["text"].(string); ok {
+					b["text"] = session.RestoreText(txt)
+				}
+			case "thinking":
+				if th, ok := b["thinking"].(string); ok {
+					b["thinking"] = session.RestoreText(th)
+				}
+			case "tool_use":
+				if inp, ok := b["input"]; ok {
+					b["input"] = restoreAnyStringLeaves(inp, session)
+				}
+			}
+		}
+	}
+	return marshalJSONNoEscape(respObj)
+}
+
+func (g *Gateway) streamAndRestoreAnthropicSSE(w http.ResponseWriter, body io.Reader, session *RedactionSession) {
+	flusher, canFlush := w.(http.Flusher)
+	reverse := session.MappingCopy()
+	restorers := make(map[string]*StreamRestorer)
+	getRestorer := func(key string) *StreamRestorer {
+		if sr, ok := restorers[key]; ok {
+			return sr
+		}
+		sr := NewStreamRestorer(reverse)
+		restorers[key] = sr
+		return sr
+	}
+
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data:") {
+			fmt.Fprintf(w, "%s\n", line)
+			if line == "" && canFlush {
+				flusher.Flush()
+			}
+			continue
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		var evt map[string]any
+		if err := json.Unmarshal([]byte(payload), &evt); err != nil {
+			fmt.Fprintf(w, "%s\n", line)
+			continue
+		}
+		idx := 0
+		if f, ok := evt["index"].(float64); ok {
+			idx = int(f)
+		}
+		evtType, _ := evt["type"].(string)
+		switch evtType {
+		case "content_block_delta":
+			if delta, ok := evt["delta"].(map[string]any); ok {
+				switch delta["type"] {
+				case "text_delta":
+					if txt, ok := delta["text"].(string); ok {
+						delta["text"] = getRestorer(fmt.Sprintf("b%d:text", idx)).Write(txt)
+					}
+				case "thinking_delta":
+					if txt, ok := delta["thinking"].(string); ok {
+						delta["thinking"] = getRestorer(fmt.Sprintf("b%d:thinking", idx)).Write(txt)
+					}
+				case "input_json_delta":
+					if pj, ok := delta["partial_json"].(string); ok {
+						delta["partial_json"] = getRestorer(fmt.Sprintf("b%d:json", idx)).Write(pj)
+					}
+				}
+			}
+		case "content_block_stop":
+			for _, kind := range []struct {
+				suffix    string
+				deltaType string
+				field     string
+			}{
+				{":text", "text_delta", "text"},
+				{":thinking", "thinking_delta", "thinking"},
+				{":json", "input_json_delta", "partial_json"},
+			} {
+				k := fmt.Sprintf("b%d%s", idx, kind.suffix)
+				if sr, ok := restorers[k]; ok {
+					if tail := sr.Flush(); tail != "" {
+						flushEvt := map[string]any{
+							"type":  "content_block_delta",
+							"index": idx,
+							"delta": map[string]any{"type": kind.deltaType, kind.field: tail},
+						}
+						if fb, err := marshalJSONNoEscape(flushEvt); err == nil {
+							fmt.Fprintf(w, "event: content_block_delta\ndata: %s\n\n", string(fb))
+						}
+					}
+				}
+			}
+		}
+		if outBytes, err := marshalJSONNoEscape(evt); err == nil {
+			fmt.Fprintf(w, "data: %s\n", string(outBytes))
+		} else {
+			fmt.Fprintf(w, "%s\n", line)
+		}
+		if canFlush {
+			flusher.Flush()
+		}
+	}
+}
+
+func (g *Gateway) handleAnthropicMessages(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
+	if err != nil {
+		http.Error(w, "failed to read request body", http.StatusBadRequest)
+		return
+	}
+	var bodyMap map[string]any
+	if err := json.Unmarshal(rawBody, &bodyMap); err != nil {
+		http.Error(w, "invalid JSON payload", http.StatusBadRequest)
+		return
+	}
+
+	session := NewRedactionSession()
+	g.redactAnthropicMessages(bodyMap, session)
+	outPayload, err := json.Marshal(bodyMap)
+	if err != nil {
+		http.Error(w, "failed to serialize redacted request", http.StatusInternalServerError)
+		return
+	}
+
+	upURL := g.resolveAnthropicBaseURL() + "/v1/messages"
+	if r.URL.RawQuery != "" {
+		upURL += "?" + r.URL.RawQuery
+	}
+	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, upURL, bytes.NewReader(outPayload))
+	if err != nil {
+		http.Error(w, "failed to create upstream request", http.StatusInternalServerError)
+		return
+	}
+	upReq.Header.Set("Content-Type", "application/json")
+	if v := r.Header.Get("anthropic-version"); v != "" {
+		upReq.Header.Set("anthropic-version", v)
+	} else {
+		upReq.Header.Set("anthropic-version", "2023-06-01")
+	}
+	if b := r.Header.Get("anthropic-beta"); b != "" {
+		upReq.Header.Set("anthropic-beta", b)
+	}
+	if apiKey := strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")); apiKey != "" {
+		upReq.Header.Set("x-api-key", apiKey)
+	} else if xk := r.Header.Get("x-api-key"); xk != "" {
+		upReq.Header.Set("x-api-key", xk)
+	} else if auth := r.Header.Get("Authorization"); auth != "" {
+		upReq.Header.Set("Authorization", auth)
+	}
+
+	upResp, err := g.upstreamHTTP.Do(upReq)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("upstream error (anthropic): %v", err), http.StatusBadGateway)
+		return
+	}
+	defer upResp.Body.Close()
+
+	if upResp.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(upResp.Body, 1<<20))
+		w.Header().Set("Content-Type", upResp.Header.Get("Content-Type"))
+		w.WriteHeader(upResp.StatusCode)
+		_, _ = w.Write(errBody)
+		return
+	}
+
+	isStream, _ := bodyMap["stream"].(bool)
+	if isStream || strings.Contains(upResp.Header.Get("Content-Type"), "text/event-stream") {
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		w.WriteHeader(http.StatusOK)
+		g.streamAndRestoreAnthropicSSE(w, upResp.Body, session)
+		return
+	}
+
+	respBytes, err := io.ReadAll(io.LimitReader(upResp.Body, 16<<20))
+	if err != nil {
+		http.Error(w, "failed to read upstream response", http.StatusBadGateway)
+		return
+	}
+	restoredBytes, err := restoreAnthropicJSON(respBytes, session)
+	if err != nil {
+		restoredBytes = respBytes
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(restoredBytes)
+}
+
+func (g *Gateway) redactGeminiContents(bodyMap map[string]any, session *RedactionSession) {
+	contents, ok := bodyMap["contents"].([]any)
+	if !ok {
+		return
+	}
+	for _, cRaw := range contents {
+		c, ok := cRaw.(map[string]any)
+		if !ok {
+			continue
+		}
+		role, _ := c["role"].(string)
+		if role != "" && role != "user" && role != "function" {
+			continue
+		}
+		parts, ok := c["parts"].([]any)
+		if !ok {
+			continue
+		}
+		for _, pRaw := range parts {
+			p, ok := pRaw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if txt, ok := p["text"].(string); ok {
+				spans := g.DetectSpans("user", txt, nil, nil)
+				redacted, _ := session.ApplySpans(txt, spans)
+				p["text"] = redacted
+			}
+			if fr, ok := p["functionResponse"].(map[string]any); ok {
+				if respVal, ok := fr["response"]; ok {
+					fr["response"] = g.redactAnyStringLeaves(respVal, session)
+				}
+			}
+		}
+	}
+}
+
+func restoreGeminiObject(obj map[string]any, session *RedactionSession, getRestorer func(string) *StreamRestorer) {
+	cands, ok := obj["candidates"].([]any)
+	if !ok {
+		return
+	}
+	for cIdx, cRaw := range cands {
+		c, ok := cRaw.(map[string]any)
+		if !ok {
+			continue
+		}
+		content, ok := c["content"].(map[string]any)
+		if !ok {
+			continue
+		}
+		parts, ok := content["parts"].([]any)
+		if !ok {
+			continue
+		}
+		for pIdx, pRaw := range parts {
+			p, ok := pRaw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if txt, ok := p["text"].(string); ok {
+				if getRestorer != nil {
+					p["text"] = getRestorer(fmt.Sprintf("c%d:p%d", cIdx, pIdx)).Write(txt)
+				} else {
+					p["text"] = session.RestoreText(txt)
+				}
+			}
+			if fc, ok := p["functionCall"].(map[string]any); ok {
+				if args, ok := fc["args"]; ok {
+					fc["args"] = restoreAnyStringLeaves(args, session)
+				}
+			}
+		}
+	}
+}
+
+func (g *Gateway) streamAndRestoreGeminiSSE(w http.ResponseWriter, body io.Reader, session *RedactionSession) {
+	flusher, canFlush := w.(http.Flusher)
+	reverse := session.MappingCopy()
+	restorers := make(map[string]*StreamRestorer)
+	getRestorer := func(key string) *StreamRestorer {
+		if sr, ok := restorers[key]; ok {
+			return sr
+		}
+		sr := NewStreamRestorer(reverse)
+		restorers[key] = sr
+		return sr
+	}
+
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data:") {
+			fmt.Fprintf(w, "%s\n", line)
+			if line == "" && canFlush {
+				flusher.Flush()
+			}
+			continue
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(payload), &obj); err != nil {
+			fmt.Fprintf(w, "%s\n", line)
+			continue
+		}
+		restoreGeminiObject(obj, session, getRestorer)
+		if outBytes, err := marshalJSONNoEscape(obj); err == nil {
+			fmt.Fprintf(w, "data: %s\n", string(outBytes))
+		} else {
+			fmt.Fprintf(w, "%s\n", line)
+		}
+		if canFlush {
+			flusher.Flush()
+		}
+	}
+	// Drain any trailing buffered characters before closing stream.
+	for key, sr := range restorers {
+		if tail := sr.Flush(); tail != "" {
+			var cIdx, pIdx int
+			_, _ = fmt.Sscanf(key, "c%d:p%d", &cIdx, &pIdx)
+			flushObj := map[string]any{
+				"candidates": []map[string]any{{
+					"index":   cIdx,
+					"content": map[string]any{"role": "model", "parts": []map[string]any{{"text": tail}}},
+				}},
+			}
+			if fb, err := marshalJSONNoEscape(flushObj); err == nil {
+				fmt.Fprintf(w, "data: %s\n\n", string(fb))
+				if canFlush {
+					flusher.Flush()
+				}
+			}
+		}
+	}
+}
+
+func (g *Gateway) handleGeminiNative(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
+	if err != nil {
+		http.Error(w, "failed to read request body", http.StatusBadRequest)
+		return
+	}
+	var bodyMap map[string]any
+	if err := json.Unmarshal(rawBody, &bodyMap); err != nil {
+		http.Error(w, "invalid JSON payload", http.StatusBadRequest)
+		return
+	}
+
+	session := NewRedactionSession()
+	g.redactGeminiContents(bodyMap, session)
+	outPayload, err := json.Marshal(bodyMap)
+	if err != nil {
+		http.Error(w, "failed to serialize redacted request", http.StatusInternalServerError)
+		return
+	}
+
+	upURL := g.resolveGeminiBaseURL() + r.URL.Path
+	if r.URL.RawQuery != "" {
+		upURL += "?" + r.URL.RawQuery
+	}
+	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, upURL, bytes.NewReader(outPayload))
+	if err != nil {
+		http.Error(w, "failed to create upstream request", http.StatusInternalServerError)
+		return
+	}
+	upReq.Header.Set("Content-Type", "application/json")
+	if apiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY")); apiKey != "" {
+		upReq.Header.Set("x-goog-api-key", apiKey)
+	} else if gk := r.Header.Get("x-goog-api-key"); gk != "" {
+		upReq.Header.Set("x-goog-api-key", gk)
+	} else if auth := r.Header.Get("Authorization"); auth != "" {
+		upReq.Header.Set("Authorization", auth)
+	}
+
+	upResp, err := g.upstreamHTTP.Do(upReq)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("upstream error (gemini): %v", err), http.StatusBadGateway)
+		return
+	}
+	defer upResp.Body.Close()
+
+	if upResp.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(upResp.Body, 1<<20))
+		w.Header().Set("Content-Type", upResp.Header.Get("Content-Type"))
+		w.WriteHeader(upResp.StatusCode)
+		_, _ = w.Write(errBody)
+		return
+	}
+
+	ct := upResp.Header.Get("Content-Type")
+	if strings.Contains(ct, "text/event-stream") || strings.Contains(r.URL.Path, ":streamGenerateContent") && strings.Contains(r.URL.RawQuery, "alt=sse") {
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		w.WriteHeader(http.StatusOK)
+		g.streamAndRestoreGeminiSSE(w, upResp.Body, session)
+		return
+	}
+
+	respBytes, err := io.ReadAll(io.LimitReader(upResp.Body, 16<<20))
+	if err != nil {
+		http.Error(w, "failed to read upstream response", http.StatusBadGateway)
+		return
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(respBytes, &obj); err == nil {
+		restoreGeminiObject(obj, session, nil)
+		if rb, err := marshalJSONNoEscape(obj); err == nil {
+			respBytes = rb
+		}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(respBytes)
+}
+
 func (g *Gateway) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -1204,6 +2035,9 @@ func (g *Gateway) Handler() http.Handler {
 		http.ServeFile(w, r, g.demoPath)
 	})
 	mux.HandleFunc("/v1/chat/completions", g.handleChatCompletions)
+	mux.HandleFunc("/v1/responses", g.handleResponses)
+	mux.HandleFunc("/v1/messages", g.handleAnthropicMessages)
+	mux.HandleFunc("/v1beta/", g.handleGeminiNative)
 	mux.HandleFunc("/v1/redact", g.handleRedact)
 	mux.HandleFunc("/v1/restore", g.handleRestore)
 	mux.HandleFunc("/healthz", g.handleHealthz)

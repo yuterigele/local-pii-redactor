@@ -328,3 +328,241 @@ func TestCORSPreflight(t *testing.T) {
 		t.Fatalf("expected ACAO '*', got %q", got)
 	}
 }
+
+func TestResponsesAPIForCodexCLI(t *testing.T) {
+	var seenUpstream string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/responses" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		b, _ := io.ReadAll(r.Body)
+		seenUpstream = string(b)
+		var req map[string]any
+		_ = json.Unmarshal(b, &req)
+		if stream, _ := req["stream"].(bool); stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			frames := []string{
+				`event: response.output_text.delta`,
+				`data: {"type":"response.output_text.delta","item_id":"msg_1","delta":"收到 <PHO"}`,
+				``,
+				`event: response.output_text.delta`,
+				`data: {"type":"response.output_text.delta","item_id":"msg_1","delta":"NE_1> 和 <API_"}`,
+				``,
+				`event: response.output_text.delta`,
+				`data: {"type":"response.output_text.delta","item_id":"msg_1","delta":"KEY_1>！"}`,
+				``,
+				`event: response.output_text.done`,
+				`data: {"type":"response.output_text.done","item_id":"msg_1","text":"收到 <PHONE_1> 和 <API_KEY_1>！"}`,
+				``,
+			}
+			for _, f := range frames {
+				fmt.Fprintf(w, "%s\n", f)
+			}
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":          "resp_1",
+			"output_text": "已处理 <PHONE_1> 与 <API_KEY_1>",
+			"output": []map[string]any{{
+				"type": "message",
+				"role": "assistant",
+				"content": []map[string]any{{
+					"type": "output_text",
+					"text": "已处理 <PHONE_1> 与 <API_KEY_1>",
+				}},
+			}},
+		})
+	}))
+	defer upstream.Close()
+
+	gw := NewGateway(Config{
+		Upstreams: []UpstreamConfig{{Name: "openai", ModelPrefixes: []string{"*"}, BaseURL: upstream.URL + "/v1", APIKey: "test-oai"}},
+		Redaction: RedactionConfig{RegexFallbackEnabled: true, EnabledTypes: []string{"PHONE", "API_KEY"}},
+	})
+	srv := httptest.NewServer(gw.Handler())
+	defer srv.Close()
+
+	// Non-streaming with array input + function_call_output
+	payload := `{"model":"gpt-5-codex","input":[{"role":"user","content":[{"type":"input_text","text":"手机 13800138000"}]},{"type":"function_call_output","output":"key=sk-proj-Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56"}]}`
+	resp, err := http.Post(srv.URL+"/v1/responses", "application/json", strings.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if strings.Contains(seenUpstream, "13800138000") || strings.Contains(seenUpstream, "sk-proj-Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56") {
+		t.Fatalf("PII leaked to /v1/responses upstream: %s", seenUpstream)
+	}
+	if !strings.Contains(string(body), "13800138000") || !strings.Contains(string(body), "sk-proj-Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56") {
+		t.Fatalf("failed to restore /v1/responses non-stream: %s", string(body))
+	}
+
+	// Streaming SSE split placeholder restore
+	sPayload := `{"model":"gpt-5-codex","stream":true,"input":"联系 13800138000 key=sk-proj-Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56"}`
+	sResp, err := http.Post(srv.URL+"/v1/responses", "application/json", strings.NewReader(sPayload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sResp.Body.Close()
+	sseBytes, _ := io.ReadAll(sResp.Body)
+	sse := string(sseBytes)
+	if strings.Contains(sse, "<PHONE_1>") || strings.Contains(sse, "<API_KEY_1>") {
+		t.Fatalf("placeholder leaked in /v1/responses SSE: %s", sse)
+	}
+	if !strings.Contains(sse, "13800138000") || !strings.Contains(sse, "sk-proj-Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56") {
+		t.Fatalf("restored PII missing in /v1/responses SSE: %s", sse)
+	}
+}
+
+func TestAnthropicMessagesForClaudeCode(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	var seenUpstream, seenKey, seenVer string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/messages" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		seenKey = r.Header.Get("x-api-key")
+		seenVer = r.Header.Get("anthropic-version")
+		b, _ := io.ReadAll(r.Body)
+		seenUpstream = string(b)
+		var req map[string]any
+		_ = json.Unmarshal(b, &req)
+		if stream, _ := req["stream"].(bool); stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			frames := []string{
+				`event: content_block_delta`,
+				`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"收到 <EM"}}`,
+				``,
+				`event: content_block_delta`,
+				`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"AIL_1> 的日志"}}`,
+				``,
+				`event: content_block_stop`,
+				`data: {"type":"content_block_stop","index":0}`,
+				``,
+			}
+			for _, f := range frames {
+				fmt.Fprintf(w, "%s\n", f)
+			}
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "msg_1",
+			"content": []map[string]any{
+				{"type": "text", "text": "已检查 <EMAIL_1> 与 <DB_URI_1>"},
+				{"type": "tool_use", "id": "tu_1", "name": "notify", "input": map[string]any{"to": "<EMAIL_1>"}},
+			},
+		})
+	}))
+	defer upstream.Close()
+
+	gw := NewGateway(Config{
+		ProtocolUpstreams: ProtocolConfig{AnthropicBaseURL: upstream.URL},
+		Redaction:         RedactionConfig{RegexFallbackEnabled: true, EnabledTypes: []string{"EMAIL", "DB_URI"}},
+	})
+	srv := httptest.NewServer(gw.Handler())
+	defer srv.Close()
+
+	payload := `{"model":"claude-sonnet-4","max_tokens":128,"messages":[{"role":"user","content":[{"type":"text","text":"邮箱 alice@corp.io"},{"type":"tool_result","content":"postgres://adm:Pw123@10.0.0.1:5432/app"}]}]}`
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/messages", strings.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-api-key", "sk-ant-client-key")
+	req.Header.Set("anthropic-version", "2023-06-01")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if seenKey != "sk-ant-client-key" || seenVer != "2023-06-01" {
+		t.Fatalf("Anthropic headers not forwarded: key=%q ver=%q", seenKey, seenVer)
+	}
+	if strings.Contains(seenUpstream, "alice@corp.io") || strings.Contains(seenUpstream, "postgres://adm:Pw123@10.0.0.1:5432/app") {
+		t.Fatalf("PII leaked to /v1/messages upstream: %s", seenUpstream)
+	}
+	if !strings.Contains(string(body), "alice@corp.io") || !strings.Contains(string(body), "postgres://adm:Pw123@10.0.0.1:5432/app") {
+		t.Fatalf("failed to restore /v1/messages non-stream: %s", string(body))
+	}
+
+	sPayload := `{"model":"claude-sonnet-4","stream":true,"messages":[{"role":"user","content":"邮箱 alice@corp.io"}]}`
+	sResp, err := http.Post(srv.URL+"/v1/messages", "application/json", strings.NewReader(sPayload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sResp.Body.Close()
+	sseBytes, _ := io.ReadAll(sResp.Body)
+	sse := string(sseBytes)
+	if strings.Contains(sse, "<EMAIL_1>") || !strings.Contains(sse, "alice@corp.io") {
+		t.Fatalf("SSE restore failed on /v1/messages: %s", sse)
+	}
+}
+
+func TestGeminiNativeAPIForGeminiCLI(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+	var seenUpstream, seenKey, seenQuery string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenKey = r.Header.Get("x-goog-api-key")
+		seenQuery = r.URL.RawQuery
+		b, _ := io.ReadAll(r.Body)
+		seenUpstream = string(b)
+		if strings.Contains(r.URL.Path, ":streamGenerateContent") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			frames := []string{
+				`data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"号码 <PHO"}]}}]}`,
+				``,
+				`data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"NE_1> 已记录"}]}}]}`,
+				``,
+			}
+			for _, f := range frames {
+				fmt.Fprintf(w, "%s\n", f)
+			}
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"candidates": []map[string]any{{
+				"content": map[string]any{
+					"role":  "model",
+					"parts": []map[string]any{{"text": "已脱敏还原 <PHONE_1>"}},
+				},
+			}},
+		})
+	}))
+	defer upstream.Close()
+
+	gw := NewGateway(Config{
+		ProtocolUpstreams: ProtocolConfig{GeminiBaseURL: upstream.URL},
+		Redaction:         RedactionConfig{RegexFallbackEnabled: true, EnabledTypes: []string{"PHONE"}},
+	})
+	srv := httptest.NewServer(gw.Handler())
+	defer srv.Close()
+
+	payload := `{"contents":[{"role":"user","parts":[{"text":"联系 13912345678"}]}]}`
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1beta/models/gemini-2.5-flash:generateContent?key=test-q", strings.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", "goog-client-key")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if seenKey != "goog-client-key" || seenQuery != "key=test-q" {
+		t.Fatalf("Gemini header/query not forwarded: key=%q query=%q", seenKey, seenQuery)
+	}
+	if strings.Contains(seenUpstream, "13912345678") {
+		t.Fatalf("PII leaked to Gemini upstream: %s", seenUpstream)
+	}
+	if !strings.Contains(string(body), "13912345678") {
+		t.Fatalf("failed to restore Gemini non-stream: %s", string(body))
+	}
+
+	sResp, err := http.Post(srv.URL+"/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse", "application/json", strings.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sResp.Body.Close()
+	sseBytes, _ := io.ReadAll(sResp.Body)
+	sse := string(sseBytes)
+	if strings.Contains(sse, "<PHONE_1>") || !strings.Contains(sse, "13912345678") {
+		t.Fatalf("SSE restore failed on Gemini streamGenerateContent: %s", sse)
+	}
+}

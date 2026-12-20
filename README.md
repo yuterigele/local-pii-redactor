@@ -124,20 +124,39 @@ curl -s http://127.0.0.1:8080/v1/restore \
   -d '{"text":"已处理 <PERSON_1> 的请求","mapping":{"<PERSON_1>":"张伟"}}'
 ```
 
-### 5. 在 Cursor / Continue / OpenAI SDK 中接入
+### 5. 接入主流 AI 编程工具（Cursor / Codex CLI / Claude Code / Gemini CLI / Continue / OpenAI SDK）
 
-网关通过 [gateway/config.yaml](gateway/config.yaml) 的 `upstreams` 路由表支持在一个 Base URL 下无缝切换多模型（`deepseek-*` → DeepSeek、`gpt-*`/`o1-*` → OpenAI、`claude-*` → Anthropic 兼容接口）：
+网关原生支持四大协议端点，全部复用同一套本地 0.5B 脱敏引擎 + 内存字典 + SSE 跨 Chunk 前瞻还原：
 
-```text
-[客户端配置]
-  Base URL: http://127.0.0.1:8080/v1
-  API Key : 填入对应上游 Key（或留空并在网关环境变量配置 DEEPSEEK_API_KEY / OPENAI_API_KEY）
-```
+| 协议端点 | 适配工具 | 路由 / 上游 |
+| --- | --- | --- |
+| `POST /v1/chat/completions` | Cursor / Continue / OpenAI SDK | [gateway/config.yaml](gateway/config.yaml) 多前缀路由（`deepseek-*` / `gpt-*` / `gemini-*` / `claude-*`） |
+| `POST /v1/responses` | **Codex CLI** / OpenAI Responses SDK | OpenAI 上游 `/v1/responses`（含 `function_call_output` 与流式还原） |
+| `POST /v1/messages` | **Claude Code** / Anthropic SDK | `https://api.anthropic.com/v1/messages`（含 `tool_result` 与 `text_delta`/`thinking_delta`/`input_json_delta` 还原） |
+| `POST /v1beta/models/*:generateContent` / `:streamGenerateContent` | **Gemini CLI** / Google GenAI SDK | `https://generativelanguage.googleapis.com`（支持 `?alt=sse` 与 `?key=` / `x-goog-api-key` 透传） |
 
 1. **Cursor**：
    - 打开 `Settings` → `Models` → 开启 **`Override OpenAI Base URL`**，填入 `http://127.0.0.1:8080/v1`。
-   - 直接切换模型名（如 `gpt-4o`、`deepseek-chat`、`deepseek-reasoner`），网关自动完成脱敏与 SSE 流式还原。
-2. **Continue (VS Code / JetBrains)**：
+   - 直接切换 `gpt-4o`、`deepseek-chat`、`deepseek-reasoner`、`gemini-2.5-flash` 等模型。
+2. **Codex CLI**：
+   ```bash
+   export OPENAI_BASE_URL="http://127.0.0.1:8080/v1"
+   export OPENAI_API_KEY="sk-your-key"
+   codex
+   ```
+3. **Claude Code**：
+   ```bash
+   export ANTHROPIC_BASE_URL="http://127.0.0.1:8080"
+   export ANTHROPIC_API_KEY="sk-ant-your-key"
+   claude
+   ```
+4. **Gemini CLI / Google GenAI SDK**：
+   ```bash
+   export GOOGLE_GEMINI_BASE_URL="http://127.0.0.1:8080"
+   export GEMINI_API_KEY="AIza..."
+   gemini
+   ```
+5. **Continue (VS Code / JetBrains)**：
    编辑 `~/.continue/config.yaml`：
    ```yaml
    models:
@@ -147,7 +166,7 @@ curl -s http://127.0.0.1:8080/v1/restore \
        apiBase: http://127.0.0.1:8080/v1
        apiKey: YOUR_KEY_OR_PLACEHOLDER
    ```
-3. **OpenAI Python / Node.js SDK**：
+6. **OpenAI Python / Node.js SDK**：
    ```bash
    export OPENAI_BASE_URL="http://127.0.0.1:8080/v1"
    export OPENAI_API_KEY="sk-your-key"
@@ -157,7 +176,7 @@ curl -s http://127.0.0.1:8080/v1/restore \
 
    client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="sk-your-key")
    resp = client.chat.completions.create(
-       model="deepseek-chat",  # 或 gpt-4o / claude-3-7-sonnet
+       model="deepseek-chat",  # 或 gpt-4o / gemini-2.5-flash / claude-sonnet-4
        messages=[{"role": "user", "content": "帮张伟排查 postgres://admin:Pass123@10.0.1.5:5432/prod 报错"}],
        stream=True,
    )
@@ -191,11 +210,14 @@ curl -s http://127.0.0.1:8080/v1/restore \
   - **Go Gateway End-to-End (`0.5B Q4_K_M + json.Indent + Regex Fallback`)**: **96.1% Strict Recall (49/51)**, **100.0% Precision / 98.0% F1**, **0 False Positives** (Hard Negatives **5/5** clean), **100.0% Nested JSON Recall (22/22)** with **5/5** (`6/6` all JSON) valid JSON integrity, **20/20 byte-exact reversibility**, mean latency **275.1 ms** (vs GLiNER 62.7% recall, 9 FPs).
   - **Pure 0.5B Q4_K_M (without gateway preprocessing)**: 88.2% CN/EN Mixed recall, 83.3% Dev Logs & Secrets recall, 0/5 hard-negative FPs, 0.0% on compact no-space JSON (bridged cleanly by the gateway's `json.Indent` preprocessing + exact byte-offset projection).
 - **Zero-Disk Transparent Go Gateway (`gateway/`)**:
-  - `POST /v1/chat/completions`: Redacts only `user` and `tool` messages; caches historical turn spans by SHA-256 hash in RAM to skip repeat local LLM inference; routes `deepseek-*`, `gpt-*`, `claude-*` via [gateway/config.yaml](gateway/config.yaml); restores split SSE placeholders (e.g. `<PER` + `SON_1>`) via a `<` lookahead buffer before flushing.
+  - `POST /v1/chat/completions` (Cursor, Continue, DeepSeek, OpenAI SDK, Gemini OpenAI-compat)
+  - `POST /v1/responses` (**Codex CLI** / OpenAI Responses API, including `function_call_output` and SSE restore)
+  - `POST /v1/messages` (**Claude Code** / Anthropic Messages API, including `tool_result` and `text_delta`/`thinking_delta`/`input_json_delta` restore)
+  - `POST /v1beta/models/*:generateContent` & `:streamGenerateContent` (**Gemini CLI** / Google GenAI SDK, including `?alt=sse` restore)
   - `POST /v1/redact` & `POST /v1/restore`: Standalone endpoints for log sanitization pipelines with configurable `enabled_types`, `allowlist`, and `regex_fallback_enabled`.
 
 ### Quick Start
-- Prebuilt gateway binaries (Windows, Linux, macOS `arm64` & `amd64` + `SHA256SUMS.txt`): [GitHub Releases (`v0.1.0`)](https://github.com/yuterigele/local-pii-redactor/releases/tag/v0.1.0)
+- Prebuilt gateway binaries (Windows, Linux, macOS `arm64` & `amd64` + `SHA256SUMS.txt`): [GitHub Releases (`v0.2.0`)](https://github.com/yuterigele/local-pii-redactor/releases/tag/v0.2.0)
 - Quantized weights (`GGUF Q4_K_M`, `Modelfile`, `INT4 ONNX`): [Hugging Face (`terigele/local-pii-redactor-0.5b`)](https://huggingface.co/terigele/local-pii-redactor-0.5b)
 ```bash
 # Download quantized weights from Hugging Face Hub
@@ -208,7 +230,7 @@ docker compose up -d --build
 llama-server -m release_weights/local-pii-redactor-0.5b-q4_k_m.gguf --port 8081 --ctx-size 2048
 cd gateway && go build -ldflags="-s -w" -o pii-gateway . && ./pii-gateway -config config.yaml -demo ../demo/index.html
 ```
-Point **Cursor** (`Override OpenAI Base URL`), **Continue** (`apiBase`), or any **OpenAI SDK** (`OPENAI_BASE_URL`) to `http://127.0.0.1:8080/v1`, or open [demo/index.html](demo/index.html) in a browser to test redaction/restoration interactively.
+Point **Cursor** / **Codex CLI** (`OPENAI_BASE_URL=http://127.0.0.1:8080/v1`), **Claude Code** (`ANTHROPIC_BASE_URL=http://127.0.0.1:8080`), **Gemini CLI** (`GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:8080`), **Continue** (`apiBase`), or open [demo/index.html](demo/index.html) in a browser to test redaction/restoration interactively.
 
 ### License
 Licensed under the [Apache License 2.0](LICENSE).

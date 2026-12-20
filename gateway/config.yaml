@@ -22,6 +22,10 @@ upstreams:
     model_prefixes: ["gpt-", "o1-", "o3-", "o4-"]
     base_url: "https://api.openai.com/v1"
     api_key_env: "OPENAI_API_KEY"
+  - name: gemini
+    model_prefixes: ["gemini-"]
+    base_url: "https://generativelanguage.googleapis.com/v1beta/openai"
+    api_key_env: "GEMINI_API_KEY"
   - name: claude
     model_prefixes: ["claude-"]
     base_url: "https://api.anthropic.com/v1"
@@ -30,6 +34,12 @@ upstreams:
     model_prefixes: ["*"]
     base_url: "https://api.openai.com/v1"
     api_key_env: "OPENAI_API_KEY"
+
+# Optional overrides for native CLI protocols (Codex / Claude Code / Gemini CLI)
+# Can also be overridden via env: ANTHROPIC_UPSTREAM_URL, GEMINI_UPSTREAM_URL
+protocols:
+  anthropic_base_url: "https://api.anthropic.com"
+  gemini_base_url: "https://generativelanguage.googleapis.com"
 
 redaction:
   regex_fallback_enabled: true
