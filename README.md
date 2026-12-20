@@ -23,7 +23,7 @@
 
 ```mermaid
 flowchart LR
-    Client["Cursor / Continue / OpenAI SDK"] -->|"POST /v1/chat/completions"| GW["Go Transparent Gateway (:8080)"]
+    Client["Grok Build (原 Cursor) / Codex / Claude / Gemini"] -->|"POST /v1/chat/completions 等"| GW["Go Transparent Gateway (:8080)"]
     subgraph GW_PIPE["Go 内存脱敏与还原引擎 (零落盘)"]
         Cache["SHA-256 历史消息缓存 (跳过重复推理)"]
         LocalLLM["本地 0.5B Q4_K_M 推理 (llama-server :8081)"]
@@ -100,7 +100,7 @@ docker compose up -d --build
 - `pii-gateway` 监听 `:8080`，通过 [gateway/config.yaml](gateway/config.yaml) 路由请求
 
 #### 方式 B：本地二进制直跑（零 Python 依赖）
-可从 [GitHub Releases (`v0.1.0`)](https://github.com/yuterigele/local-pii-redactor/releases/tag/v0.1.0) 直接下载预编译二进制（Windows / Linux / macOS `arm64` & `amd64`，附 `SHA256SUMS.txt`）：
+可从 [GitHub Releases (`v0.2.0`)](https://github.com/yuterigele/local-pii-redactor/releases/tag/v0.2.0) 直接下载预编译二进制（Windows / Linux / macOS `arm64` & `amd64`，附 `SHA256SUMS.txt`）：
 ```bash
 # 1. 启动本地推理后端（llama-server 或 Ollama）
 llama-server -m release_weights/local-pii-redactor-0.5b-q4_k_m.gguf --port 8081 --ctx-size 2048
@@ -124,18 +124,18 @@ curl -s http://127.0.0.1:8080/v1/restore \
   -d '{"text":"已处理 <PERSON_1> 的请求","mapping":{"<PERSON_1>":"张伟"}}'
 ```
 
-### 5. 接入主流 AI 编程工具（Cursor / Codex CLI / Claude Code / Gemini CLI / Continue / OpenAI SDK）
+### 5. 接入主流 AI 编程工具（Grok Build / Codex CLI / Claude Code / Gemini CLI / Continue / OpenAI SDK）
 
 网关原生支持四大协议端点，全部复用同一套本地 0.5B 脱敏引擎 + 内存字典 + SSE 跨 Chunk 前瞻还原：
 
 | 协议端点 | 适配工具 | 路由 / 上游 |
 | --- | --- | --- |
-| `POST /v1/chat/completions` | Cursor / Continue / OpenAI SDK | [gateway/config.yaml](gateway/config.yaml) 多前缀路由（`deepseek-*` / `gpt-*` / `gemini-*` / `claude-*`） |
+| `POST /v1/chat/completions` | Grok Build（原 Cursor）/ Continue / OpenAI SDK | [gateway/config.yaml](gateway/config.yaml) 多前缀路由（`deepseek-*` / `gpt-*` / `gemini-*` / `claude-*`） |
 | `POST /v1/responses` | **Codex CLI** / OpenAI Responses SDK | OpenAI 上游 `/v1/responses`（含 `function_call_output` 与流式还原） |
 | `POST /v1/messages` | **Claude Code** / Anthropic SDK | `https://api.anthropic.com/v1/messages`（含 `tool_result` 与 `text_delta`/`thinking_delta`/`input_json_delta` 还原） |
 | `POST /v1beta/models/*:generateContent` / `:streamGenerateContent` | **Gemini CLI** / Google GenAI SDK | `https://generativelanguage.googleapis.com`（支持 `?alt=sse` 与 `?key=` / `x-goog-api-key` 透传） |
 
-1. **Cursor**：
+1. **Grok Build（原 Cursor）**：
    - 打开 `Settings` → `Models` → 开启 **`Override OpenAI Base URL`**，填入 `http://127.0.0.1:8080/v1`。
    - 直接切换 `gpt-4o`、`deepseek-chat`、`deepseek-reasoner`、`gemini-2.5-flash` 等模型。
 2. **Codex CLI**：
@@ -210,7 +210,7 @@ curl -s http://127.0.0.1:8080/v1/restore \
   - **Go Gateway End-to-End (`0.5B Q4_K_M + json.Indent + Regex Fallback`)**: **96.1% Strict Recall (49/51)**, **100.0% Precision / 98.0% F1**, **0 False Positives** (Hard Negatives **5/5** clean), **100.0% Nested JSON Recall (22/22)** with **5/5** (`6/6` all JSON) valid JSON integrity, **20/20 byte-exact reversibility**, mean latency **275.1 ms** (vs GLiNER 62.7% recall, 9 FPs).
   - **Pure 0.5B Q4_K_M (without gateway preprocessing)**: 88.2% CN/EN Mixed recall, 83.3% Dev Logs & Secrets recall, 0/5 hard-negative FPs, 0.0% on compact no-space JSON (bridged cleanly by the gateway's `json.Indent` preprocessing + exact byte-offset projection).
 - **Zero-Disk Transparent Go Gateway (`gateway/`)**:
-  - `POST /v1/chat/completions` (Cursor, Continue, DeepSeek, OpenAI SDK, Gemini OpenAI-compat)
+  - `POST /v1/chat/completions` (Grok Build / formerly Cursor, Continue, DeepSeek, OpenAI SDK, Gemini OpenAI-compat)
   - `POST /v1/responses` (**Codex CLI** / OpenAI Responses API, including `function_call_output` and SSE restore)
   - `POST /v1/messages` (**Claude Code** / Anthropic Messages API, including `tool_result` and `text_delta`/`thinking_delta`/`input_json_delta` restore)
   - `POST /v1beta/models/*:generateContent` & `:streamGenerateContent` (**Gemini CLI** / Google GenAI SDK, including `?alt=sse` restore)
@@ -230,7 +230,7 @@ docker compose up -d --build
 llama-server -m release_weights/local-pii-redactor-0.5b-q4_k_m.gguf --port 8081 --ctx-size 2048
 cd gateway && go build -ldflags="-s -w" -o pii-gateway . && ./pii-gateway -config config.yaml -demo ../demo/index.html
 ```
-Point **Cursor** / **Codex CLI** (`OPENAI_BASE_URL=http://127.0.0.1:8080/v1`), **Claude Code** (`ANTHROPIC_BASE_URL=http://127.0.0.1:8080`), **Gemini CLI** (`GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:8080`), **Continue** (`apiBase`), or open [demo/index.html](demo/index.html) in a browser to test redaction/restoration interactively.
+Point **Grok Build (formerly Cursor)** / **Codex CLI** (`OPENAI_BASE_URL=http://127.0.0.1:8080/v1`), **Claude Code** (`ANTHROPIC_BASE_URL=http://127.0.0.1:8080`), **Gemini CLI** (`GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:8080`), **Continue** (`apiBase`), or open [demo/index.html](demo/index.html) in a browser to test redaction/restoration interactively.
 
 ### License
 Licensed under the [Apache License 2.0](LICENSE).
