@@ -12,6 +12,13 @@
 
 [中文说明](#中文文档) | [English](#english-documentation)
 
+<p align="center">
+  <a href="https://github.com/yuterigele/repo-tree">
+    <img src="./repo-tree.svg" alt="repo-tree" width="760" />
+  </a>
+</p>
+
+
 ---
 
 <a id="中文文档"></a>
